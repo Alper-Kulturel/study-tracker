@@ -110,8 +110,8 @@ const Icon = ({ name, size = 18, stroke = 1.8 }) => {
 /* App                                                                 */
 /* ------------------------------------------------------------------ */
 export default function App() {
-  const [tasks, setTasks] = useState(() => load('focus.tasks', seedTasks));
-  const [log, setLog] = useState(() => load('focus.log', seedLog));
+  const [tasks, setTasks] = useState(() => load('focus.tasks', []));
+  const [log, setLog] = useState(() => load('focus.log', {}));
   const [settings, setSettings] = useState(() => load('focus.settings', { focus: 25, short: 5, long: 15, autoStart: false }));
   const [view, setView] = useState({ type: 'inbox', project: null });
   const [query, setQuery] = useState('');
