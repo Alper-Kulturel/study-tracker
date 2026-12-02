@@ -96,6 +96,7 @@ const Icon = ({ name, size = 18, stroke = 1.8 }) => {
     close: <path d="M6 6l12 12M18 6 6 18" />,
     menu: <path d="M4 7h16M4 12h16M4 17h16" />,
     chevron: <path d="m9 6 6 6-6 6" />,
+    settings: <><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V22a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H2a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 3.6 9a1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H8a1.7 1.7 0 0 0 1-1.5V2a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V8a1.7 1.7 0 0 0 1.5 1H22a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" /></>,
     note: <><path d="M6 3h9l4 4v14H6z" /><path d="M14 3v5h5M9 12h6M9 16h6" /></>
   };
   return (
@@ -109,10 +110,13 @@ const Icon = ({ name, size = 18, stroke = 1.8 }) => {
 /* ------------------------------------------------------------------ */
 /* App                                                                 */
 /* ------------------------------------------------------------------ */
+const DEFAULT_SETTINGS = { focus: 25, short: 5, long: 15, rounds: 4, autoStart: false };
+const API = import.meta.env.VITE_API_URL || '';
+
 export default function App() {
-  const [tasks, setTasks] = useState(() => load('focus.tasks', []));
-  const [log, setLog] = useState(() => load('focus.log', {}));
-  const [settings, setSettings] = useState(() => load('focus.settings', { focus: 25, short: 5, long: 15, autoStart: false }));
+  const [tasks, setTasks] = useState([]);
+  const [log, setLog] = useState({});
+  const [settings, setSettings] = useState(DEFAULT_SETTINGS);
   const [view, setView] = useState({ type: 'inbox', project: null });
   const [query, setQuery] = useState('');
   const [composer, setComposer] = useState('');
@@ -120,6 +124,12 @@ export default function App() {
   const [editing, setEditing] = useState(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [toast, setToast] = useState('');
+  const [showSettings, setShowSettings] = useState(false);
+
+  const [token, setToken] = useState(() => localStorage.getItem('focus.token') || '');
+  const [authUser, setAuthUser] = useState(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [loaded, setLoaded] = useState(false);
 
   const [mode, setMode] = useState('focus');
   const [remaining, setRemaining] = useState(settings.focus * 60);
@@ -129,9 +139,63 @@ export default function App() {
   const tickRef = useRef(null);
   const audioRef = useRef(null);
 
-  useEffect(() => save('focus.tasks', tasks), [tasks]);
-  useEffect(() => save('focus.log', log), [log]);
-  useEffect(() => save('focus.settings', settings), [settings]);
+  useEffect(() => {
+    if (!token) {
+      setAuthReady(true);
+      setLoaded(false);
+      return undefined;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const headers = { Authorization: `Bearer ${token}` };
+        const meRes = await fetch(`${API}/api/auth/me`, { headers });
+        if (!meRes.ok) throw new Error('session');
+        const me = await meRes.json();
+        const stateRes = await fetch(`${API}/api/state`, { headers });
+        if (!stateRes.ok) throw new Error('state');
+        const data = await stateRes.json();
+        if (cancelled) return;
+        const remote = data.state || {};
+        setAuthUser(me.user);
+        setTasks(Array.isArray(remote.tasks) ? remote.tasks : []);
+        setLog(remote.log && typeof remote.log === 'object' ? remote.log : {});
+        setSettings({ ...DEFAULT_SETTINGS, ...(remote.settings || {}) });
+        setLoaded(true);
+      } catch {
+        if (!cancelled) {
+          localStorage.removeItem('focus.token');
+          setToken('');
+          setAuthUser(null);
+        }
+      } finally {
+        if (!cancelled) setAuthReady(true);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [token]);
+
+  useEffect(() => {
+    if (!loaded || !token) return undefined;
+    const timer = window.setTimeout(() => {
+      fetch(`${API}/api/state`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ state: { tasks, log, settings } })
+      }).catch(() => {});
+    }, 700);
+    return () => window.clearTimeout(timer);
+  }, [tasks, log, settings, loaded, token]);
+
+  const logout = () => {
+    localStorage.removeItem('focus.token');
+    setToken('');
+    setAuthUser(null);
+    setTasks([]);
+    setLog({});
+    setSettings(DEFAULT_SETTINGS);
+    setLoaded(false);
+  };
 
   useEffect(() => {
     setRemaining((settings[mode] || 25) * 60);
@@ -172,7 +236,8 @@ export default function App() {
     }
     const nextRound = round + 1;
     setRound(nextRound);
-    const nextMode = nextRound % 4 === 0 ? 'long' : 'short';
+    const cycle = settings.rounds || 4;
+    const nextMode = nextRound % cycle === 0 ? 'long' : 'short';
     setMode(nextMode);
     setRemaining((settings[nextMode] || 5) * 60);
     beep();
@@ -321,6 +386,23 @@ export default function App() {
     setSidebarOpen(false);
   };
 
+  if (!authReady) {
+    return <div className="auth-loading"><span className="auth-spinner" />Loading your workspace…</div>;
+  }
+
+  if (!token || !authUser) {
+    return (
+      <AuthScreen
+        onAuthed={(nextToken, user) => {
+          localStorage.setItem('focus.token', nextToken);
+          setAuthReady(false);
+          setAuthUser(user);
+          setToken(nextToken);
+        }}
+      />
+    );
+  }
+
   return (
     <div className="app">
       <button type="button" className="mobile-menu" onClick={() => setSidebarOpen(true)} aria-label="Open menu">
@@ -387,7 +469,14 @@ export default function App() {
           </div>
         </div>
 
-        <p className="sidebar-foot">Focus keeps your tasks and study hours on this device.</p>
+        <div className="account-card">
+          <div>
+            <span className="account-label">Signed in</span>
+            <strong>{authUser.email}</strong>
+          </div>
+          <button type="button" onClick={logout}>Sign out</button>
+        </div>
+        <p className="sidebar-foot">Your tasks and study hours sync to your account.</p>
       </aside>
 
       <main className="main">
@@ -483,6 +572,9 @@ export default function App() {
               </button>
             ))}
           </div>
+          <button type="button" className="settings-btn" onClick={() => setShowSettings(true)} aria-label="Timer settings">
+            <Icon name="settings" size={15} /> Timer settings
+          </button>
 
           <div className="ring-wrap">
             <svg viewBox="0 0 144 144" className="ring">
@@ -524,8 +616,10 @@ export default function App() {
           </div>
 
           <div className="rounds" aria-label="Sessions until long break">
-            {[0, 1, 2, 3].map((i) => <span key={i} className={i < round % 4 ? 'filled' : ''} />)}
-            <small>{4 - (round % 4)} to long break</small>
+            {Array.from({ length: settings.rounds || 4 }, (_, i) => (
+              <span key={i} className={i < round % (settings.rounds || 4) ? 'filled' : ''} />
+            ))}
+            <small>{(settings.rounds || 4) - (round % (settings.rounds || 4))} to long break</small>
           </div>
         </section>
 
@@ -558,6 +652,18 @@ export default function App() {
       </aside>
 
       {editing && <TaskModal task={editing} onClose={() => setEditing(null)} onSave={saveTask} onDelete={deleteTask} />}
+
+      {showSettings && (
+        <SettingsModal
+          settings={settings}
+          onClose={() => setShowSettings(false)}
+          onSave={(next) => {
+            setSettings({ ...DEFAULT_SETTINGS, ...next });
+            setShowSettings(false);
+            showToast('Timer settings saved');
+          }}
+        />
+      )}
 
       {toast && <div className="toast" role="status">{toast}</div>}
     </div>
@@ -625,6 +731,142 @@ function TaskModal({ task, onClose, onSave, onDelete }) {
           <div>
             <button type="button" className="btn-ghost" onClick={onClose}>Cancel</button>
             <button type="button" className="btn-primary" onClick={() => onSave({ ...draft, title: draft.title.trim() || 'Untitled task' })}>Save task</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Auth screen                                                         */
+/* ------------------------------------------------------------------ */
+function AuthScreen({ onAuthed }) {
+  const [mode, setMode] = useState('login');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const submit = async (e) => {
+    e.preventDefault();
+    setError('');
+    if (mode === 'signup' && password !== confirm) {
+      setError('Passwords do not match.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await fetch(`${API}/api/auth/${mode === 'signup' ? 'signup' : 'login'}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Could not sign in.');
+      onAuthed(data.token, data.user);
+    } catch (err) {
+      setError(err.message || 'Could not connect to the server.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="auth-page">
+      <div className="auth-card">
+        <div className="auth-brand">
+          <span className="brand-mark"><Icon name="timer" size={20} /></span>
+          <span>focus<span className="brand-dot">.</span></span>
+        </div>
+        <h1>{mode === 'login' ? 'Welcome back' : 'Create your study account'}</h1>
+        <p className="auth-lead">
+          {mode === 'login'
+            ? 'Sign in to sync your tasks, Pomodoro sessions and study hours.'
+            : 'One account keeps your tasks and study hours private and synced.'}
+        </p>
+
+        <div className="auth-tabs">
+          <button type="button" className={mode === 'login' ? 'active' : ''} onClick={() => { setMode('login'); setError(''); }}>Sign in</button>
+          <button type="button" className={mode === 'signup' ? 'active' : ''} onClick={() => { setMode('signup'); setError(''); }}>Create account</button>
+        </div>
+
+        <form onSubmit={submit} className="auth-form">
+          <label>
+            Email
+            <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" required placeholder="you@example.com" />
+          </label>
+          <label>
+            Password
+            <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete={mode === 'login' ? 'current-password' : 'new-password'} required minLength={8} placeholder="At least 8 characters" />
+          </label>
+          {mode === 'signup' && (
+            <label>
+              Confirm password
+              <input type="password" value={confirm} onChange={(e) => setConfirm(e.target.value)} autoComplete="new-password" required minLength={8} placeholder="Repeat your password" />
+            </label>
+          )}
+          {error && <div className="auth-error" role="alert">{error}</div>}
+          <button type="submit" className="auth-submit" disabled={busy}>
+            {busy ? 'Please wait…' : mode === 'login' ? 'Sign in' : 'Create account'}
+          </button>
+        </form>
+        <p className="auth-note">Passwords are hashed. Your tasks and hours are only visible to your account.</p>
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Timer settings                                                      */
+/* ------------------------------------------------------------------ */
+function SettingsModal({ settings, onClose, onSave }) {
+  const [draft, setDraft] = useState({
+    focus: settings.focus || 25,
+    short: settings.short || 5,
+    long: settings.long || 15,
+    rounds: settings.rounds || 4,
+    autoStart: Boolean(settings.autoStart)
+  });
+  const set = (key, value) => setDraft((prev) => ({ ...prev, [key]: value }));
+
+  return (
+    <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="modal" role="dialog" aria-modal="true" aria-label="Timer settings">
+        <div className="modal-head">
+          <span className="modal-kicker">Pomodoro settings</span>
+          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close"><Icon name="close" /></button>
+        </div>
+        <h2 className="settings-title">Choose your focus rhythm</h2>
+        <div className="modal-grid settings-grid">
+          <label>
+            Focus length (minutes)
+            <input type="number" min="1" max="90" value={draft.focus} onChange={(e) => set('focus', Math.min(90, Math.max(1, Number(e.target.value) || 1)))} />
+          </label>
+          <label>
+            Short break (minutes)
+            <input type="number" min="1" max="30" value={draft.short} onChange={(e) => set('short', Math.min(30, Math.max(1, Number(e.target.value) || 1)))} />
+          </label>
+          <label>
+            Long break (minutes)
+            <input type="number" min="1" max="60" value={draft.long} onChange={(e) => set('long', Math.min(60, Math.max(1, Number(e.target.value) || 1)))} />
+          </label>
+          <label>
+            Focus sessions before a long break
+            <input type="number" min="2" max="8" value={draft.rounds} onChange={(e) => set('rounds', Math.min(8, Math.max(2, Number(e.target.value) || 4)))} />
+          </label>
+        </div>
+        <label className="settings-toggle">
+          <input type="checkbox" checked={draft.autoStart} onChange={(e) => set('autoStart', e.target.checked)} />
+          <span>Automatically start the next focus session after a break</span>
+        </label>
+        <p className="settings-hint">These settings are saved to your account and apply to every device you sign in on.</p>
+        <div className="modal-foot">
+          <span />
+          <div>
+            <button type="button" className="btn-ghost" onClick={onClose}>Cancel</button>
+            <button type="button" className="btn-primary" onClick={() => onSave(draft)}>Save settings</button>
           </div>
         </div>
       </div>
